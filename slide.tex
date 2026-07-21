@@ -1,0 +1,1087 @@
+% =====================================================================
+%  Thuật toán Global Planner cho drone dựa trên rủi ro
+%  Trình bày nội dung luận văn thạc sĩ:
+%    "Risk-based Pathfinding for Drones"
+%    Vilhjalmur Vilhjalmsson, ETH Zürich, 05/2016
+%
+%  Biên dịch:  xelatex slide.tex  (chạy 2 lần để đúng mục lục)
+%  Hình ảnh:   chạy ./extract_figures.sh trước để sinh thư mục figures/
+% =====================================================================
+
+\documentclass[aspectratio=169,10pt]{beamer}
+
+% --- Theme: dùng metropolis nếu có, không thì lùi về theme chuẩn ------
+\IfFileExists{beamerthememetropolis.sty}{%
+  \usetheme{metropolis}%
+}{%
+  \usetheme{Madrid}%
+  \usecolortheme{seahorse}%
+  \setbeamertemplate{navigation symbols}{}%
+}
+
+% --- Font: DejaVu phủ đầy đủ tiếng Việt, có sẵn trên hệ thống --------
+\usepackage{fontspec}
+\setmainfont{DejaVu Serif}
+\setsansfont{DejaVu Sans}
+% DejaVu Sans Mono KHÔNG có glyph tiếng Việt có dấu (ồ, ỉ, ấ...) nên chữ trong
+% các khối mã giả sẽ bị rơi mất. Latin Modern Mono phủ đủ.
+\setmonofont{Latin Modern Mono}[Scale=1.05]
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+
+\graphicspath{{figures/}}
+
+% Lề hẹp hơn mặc định của metropolis để lấy thêm chiều ngang,
+% và các khối/công thức bớt giãn dòng cho vừa khung 16:9.
+\setbeamersize{text margin left=5mm, text margin right=5mm}
+\setlength{\abovedisplayskip}{4pt}
+\setlength{\belowdisplayskip}{4pt}
+\setlength{\abovedisplayshortskip}{2pt}
+\setlength{\belowdisplayshortskip}{2pt}
+
+% Tiếng Việt không gạch nối cuối dòng.
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\tolerance=2000
+\emergencystretch=3em
+
+% Nhãn tham chiếu ngược về luận văn gốc.
+\newcommand{\pt}[1]{{\scriptsize\color{gray}\hfill[pt.~#1]}}
+\newcommand{\hinh}[1]{{\scriptsize\color{gray}\hfill[hình~#1]}}
+\newcommand{\hl}[1]{\textcolor{red!70!black}{\textbf{#1}}}
+
+\title{Tìm đường cho drone dựa trên rủi ro}
+\subtitle{Phân tích thuật toán Global Planner}
+\author{Trình bày nội dung luận văn của Vilhjalmur Vilhjalmsson}
+\institute{\small ETH Zürich, tháng 5/2016 \\ \emph{Risk-based Pathfinding for Drones}}
+\date{}
+
+\begin{document}
+
+\begin{frame}[plain]
+  \titlepage
+\end{frame}
+
+\begin{frame}{Nội dung}
+  \tableofcontents
+\end{frame}
+
+% =====================================================================
+\section{Đặt vấn đề}
+% =====================================================================
+
+\begin{frame}{Drone cần loại đường đi nào?}
+  Một drone bay tự hành trong đô thị không chỉ cần đường \emph{ngắn nhất}. Nó cần đường:
+  \begin{itemize}
+    \item \textbf{Ngắn} --- tiết kiệm thời gian và năng lượng (pin có hạn).
+    \item \textbf{An toàn} --- xác suất va chạm thấp; bản đồ lại được dựng từ cảm biến \emph{không hoàn hảo}.
+    \item \textbf{Mượt} --- ít rẽ gắt, vì mỗi cú rẽ tốn thời gian, tốn năng lượng, và làm vật cản lọt ra ngoài tầm nhìn camera.
+  \end{itemize}
+
+  \vfill
+  \begin{alertblock}{Vấn đề trung tâm}
+    Ba tiêu chí này \hl{mâu thuẫn nhau}, và cách kết hợp tự nhiên nhất của chúng lại tạo ra một bài toán \hl{NP-hard}.
+
+    Luận văn là câu chuyện về cách \emph{né} sự NP-hard đó mà gần như không mất gì.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Ký hiệu dùng xuyên suốt}
+  \centering
+  \small
+  \begin{tabular}{ll}
+    \toprule
+    Ký hiệu & Ý nghĩa \\
+    \midrule
+    $G=(V,E)$        & Đồ thị, tập đỉnh, tập cạnh \\
+    $l(e)$           & Độ dài cạnh $e$ \\
+    $r(e)$           & Rủi ro của cạnh $e$ --- xác suất thất bại khi đi qua $e$ \\
+    $w(e)$           & Trọng số cạnh $e$, tổng hợp từ $l(e)$ và $r(e)$ \\
+    $s$, $t$         & Đỉnh xuất phát, đỉnh đích \\
+    $P$              & Một đường đi từ $s$ tới $t$ \\
+    $L(P)$           & Tổng độ dài đường $P$ \\
+    $R_P(P)$         & \hl{Xác suất} thất bại khi đi hết $P$ \\
+    $R_E(P)$         & \hl{Kỳ vọng số lần} thất bại khi đi hết $P$ \\
+    $S(P)$           & Độ ngoằn ngoèo (tortuosity) --- tổng lượng rẽ trong $P$ \\
+    $F(P)$           & Chi phí của đường $P$ \\
+    \bottomrule
+  \end{tabular}
+
+  \vfill
+  {\footnotesize Phân biệt $R_P$ và $R_E$ là chìa khoá của toàn bộ luận văn.}
+\end{frame}
+
+% =====================================================================
+\section{Nền tảng: đường ngắn nhất và A*}
+% =====================================================================
+
+\begin{frame}{Bài toán đường ngắn nhất}
+  Tìm đường $P = \big((s,v_1),(v_1,v_2),\dots,(v_n,t)\big)$ cực tiểu hoá tổng trọng số:
+  \[
+    \min_{P} \; \sum_{e \in P} w(e)
+  \]
+  \pt{3.1}
+
+  \vfill
+  \textbf{Thuật toán Dijkstra} giải bài toán này khi mọi $w(e) \ge 0$.
+
+  \vfill
+  \begin{block}{Điều kiện sống còn của Dijkstra --- tính \emph{cộng được}}
+    Chi phí của đường phải bằng \hl{tổng chi phí các cạnh}. Hệ quả là \emph{đường tối ưu chứa đường con tối ưu}: nếu đường tốt nhất $s \to t$ đi qua $w$, thì đoạn $s \to w$ của nó cũng là đường tốt nhất từ $s$ tới $w$.
+
+    \medskip
+    Toàn bộ chương 3 của luận văn là cuộc vật lộn để \emph{giữ được} tính chất này, khi thêm rủi ro và độ mượt vào chi phí.
+  \end{block}
+\end{frame}
+
+\begin{frame}[fragile]{Dijkstra --- Thuật toán 1}
+\begin{semiverbatim}\scriptsize
+\textbf{Vào:}  đồ thị G=(V,E), trọng số không âm; đỉnh nguồn s; đỉnh đích t
+\textbf{Ra:}   đường ngắn nhất từ s tới t
+
+ 1: \textbf{for all} v \(\in\) V \textbf{do}
+ 2:     d[v] \(\leftarrow\) \(\infty\);  previous[v] \(\leftarrow\) undefined
+ 3: \textbf{end for}
+ 4: d[s] \(\leftarrow\) 0
+ 5: Q \(\leftarrow\) V
+ 6: \textbf{while} Q khác rỗng \textbf{and} t \(\in\) Q \textbf{do}
+ 7:     u \(\leftarrow\) đỉnh trong Q có d[u] nhỏ nhất      \textcolor{red!70!black}{\(\leftarrow\) chỗ A* sẽ can thiệp}
+ 8:     Q \(\leftarrow\) Q \(\setminus\) \{u\}
+ 9:     \textbf{for all} cạnh e=(u,v) đi ra từ u \textbf{do}
+10:         \textbf{if} d[u] + w(e) < d[v] \textbf{then}
+11:             d[v] \(\leftarrow\) d[u] + w(e);  previous[v] \(\leftarrow\) u
+12:         \textbf{end if}
+13:     \textbf{end for}
+14: \textbf{end while}
+\end{semiverbatim}
+\end{frame}
+
+\begin{frame}{Từ Dijkstra sang A*}
+  \begin{columns}[T]
+    \begin{column}{0.46\textwidth}
+      Dijkstra nở rộng \emph{đều mọi hướng} --- nó không biết đích nằm ở đâu.
+
+      \medskip
+      \textbf{A*} thêm hàm heuristic $h(v)$ ước lượng chi phí còn lại từ $v$ tới $t$, và chọn đỉnh theo
+      \[ f(v) = d[v] + h(v) \]
+
+      \medskip
+      Nếu $h$ \textbf{admissible} (luôn là \emph{cận dưới} của chi phí thật) thì A* vẫn cho nghiệm tối ưu, nhưng nở rộng ít đỉnh hơn nhiều.
+
+      \medskip
+      {\footnotesize Best-First search (chỉ dùng $h$) nhanh hơn nữa nhưng \emph{không} bảo đảm tối ưu --- hình (b) cho đường xấu hơn.}
+    \end{column}
+    \begin{column}{0.54\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig3-2}\\
+      {\scriptsize (a) Dijkstra \quad (b) Best-First \quad (c) A*\\
+       Ô xanh = đỉnh đã nở rộng, ô xám = vật cản.}
+      \hinh{3.2}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Phóng đại heuristic: đánh đổi tốc độ lấy chất lượng}
+  Nhân heuristic với hệ số $\alpha > 1$:
+  \[
+    h_\alpha(v) = \alpha \, h(v)
+  \]
+
+  \begin{itemize}
+    \item Heuristic không còn admissible $\Rightarrow$ mất bảo đảm tối ưu.
+    \item Nhưng thiệt hại \hl{có chặn}: chi phí đường tìm được $\le \alpha \times$ chi phí tối ưu. Ta gọi đây là nghiệm \emph{$\alpha$-admissible}.
+    \item Đổi lại: các đỉnh gần đích trông hấp dẫn hơn hẳn, vùng nở rộng co lại thành một hành lang hẹp quanh đường đi.
+  \end{itemize}
+
+  \vfill
+  \begin{block}{Vì sao quan trọng}
+    Drone phải lập kế hoạch \emph{trong lúc đang bay}. Một đường dài hơn 5\% có sau 30\,ms thường giá trị hơn đường tối ưu có sau 300\,ms.
+
+    \medskip
+    Chương 6 sẽ đo chính xác cái giá này --- và kết quả khá bất ngờ.
+  \end{block}
+\end{frame}
+
+% =====================================================================
+\section{Rủi ro: từ xác suất sang kỳ vọng}
+% =====================================================================
+
+\begin{frame}{Bước 1 --- Đường \emph{an toàn nhất} thì dễ}
+  Nếu chỉ quan tâm an toàn, ta cực đại hoá xác suất đi trót lọt cả đường:
+  \[
+    f(P) = \prod_{e \in P} \big(1 - r(e)\big)
+    \pt{3.2}
+  \]
+
+  Đây là \emph{tích}, không phải tổng --- Dijkstra không dùng được. Nhưng lấy logarit:
+  \[
+    w(e) = -\log\big(1 - r(e)\big)
+    \pt{3.3}
+  \]
+  \[
+    \sum_{e\in P} w(e) \;=\; -\log\Big(\prod_{e\in P} 1-r(e)\Big) \;=\; -\log f(P)
+    \pt{3.4}
+  \]
+
+  Vì $-\log$ là hàm giảm nghiêm ngặt:
+  \[
+    \arg\max_P f(P) \;=\; \arg\min_P \Big(-\log f(P)\Big)
+    \pt{3.5}
+  \]
+
+  \vfill
+  \centering\footnotesize
+  \hl{Tích $\to$ tổng}: mẹo logarit cứu được trường hợp \emph{chỉ có rủi ro}.
+\end{frame}
+
+\begin{frame}{Bước 2 --- Nhưng ta muốn cả ngắn \emph{lẫn} an toàn}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      Giờ mỗi cạnh mang cặp trọng số $w(e) = \big(l(e), r(e)\big)$:
+      \[ L(P) = \sum_{e\in P} l(e) \pt{3.6} \]
+      \[ R_P(P) = 1 - \prod_{e\in P}\big(1-r(e)\big) \pt{3.7} \]
+
+      Ta muốn giải:
+      \[ \min_P F\big(L(P),\, R_P(P)\big) \pt{3.8} \]
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=0.62\linewidth]{fig3-4}\\
+      {\scriptsize Cạnh ghi $(l, r)$. Đường xanh lá cân bằng cả hai.}
+      \hinh{3.4}
+    \end{column}
+  \end{columns}
+
+  \begin{alertblock}{Tin xấu}
+    Cách kết hợp tự nhiên nhất --- tổ hợp tuyến tính $F(P) = L(P) + \lambda\, R_P(P)$ --- là \hl{NP-hard}: nó đòi liệt kê các đường Pareto-tối ưu, mà số đường này tăng \emph{theo hàm mũ} của $|V|$.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Bước 3 --- Vài lối thoát, và vì sao chúng hỏng}
+  \begin{block}{Tỉ số chi phí trên độ tin cậy (MCRR)}
+    \vspace{-0.6em}
+    \[ F_{MCRR}(P) = \frac{L(P)}{1 - R_P(P)} \pt{3.9} \]
+    \vspace{-0.6em}
+    Giải được, nhưng \hl{bất nhất khi lặp}: bay được nửa đường rồi tính lại, thuật toán đổi ý về chặng còn lại --- dù chưa có thông tin gì mới.
+  \end{block}
+
+  \begin{block}{Hàm mũ ``may đo''}
+    \vspace{-0.6em}
+    \[ F(P) = \frac{C^{L(P)}}{1-R_P(P)}
+       \;\;\xrightarrow{\;\log_C\;}\;\;
+       w(e) = l(e) - \log_C\big(1-r(e)\big) \pt{3.10,\,3.11} \]
+    \vspace{-0.6em}
+    Cộng được, nhưng hành xử sai. Phản ví dụ: đường dài 100 với rủi ro 0.5, so với đường dài 102 rủi ro 0. Với $C > 2$ thuật toán \hl{chọn đường có 50\% khả năng rơi} để tiết kiệm 2 mét.
+  \end{block}
+
+  \centering\footnotesize
+  Cần một ý tưởng khác hẳn, không phải một hàm chi phí khéo hơn.
+\end{frame}
+
+\begin{frame}{Bước 4 --- Bước ngoặt: thay xác suất bằng \emph{kỳ vọng}}
+  Thay vì \emph{xác suất} thất bại, dùng \emph{kỳ vọng số lần} thất bại:
+  \[
+    \boxed{\; R_E(P) = \sum_{e\in P} r(e) \;}
+    \pt{3.12}
+  \]
+
+  Kỳ vọng có tính \textbf{tuyến tính} --- nó là tổng, \emph{không phụ thuộc} vào việc các biến cố có độc lập hay không. Thế vào hàm chi phí:
+  \[
+    F(P) = L(P) + \lambda R_E(P)
+         = \sum_{e\in P} l(e) + \lambda \sum_{e\in P} r(e)
+         = \sum_{e\in P} \big(l(e) + \lambda\, r(e)\big)
+    \pt{3.13}
+  \]
+
+  Đặt trọng số cạnh
+  \[
+    \boxed{\; w(e) = l(e) + \lambda\, r(e) \;}
+    \quad\Longrightarrow\quad
+    F(P) = \sum_{e\in P} w(e)
+    \pt{3.14}
+  \]
+
+  \vfill
+  \centering
+  NP-hard $\;\to\;$ \hl{một bài toán đường ngắn nhất thông thường}. Dijkstra/A* chạy được ngay.
+\end{frame}
+
+\begin{frame}{$\lambda$ nghĩa là gì?}
+  \[ w(e) = l(e) + \lambda\, r(e) \]
+
+  $\lambda$ là \hl{cái giá của một lần thất bại, quy đổi ra đơn vị khoảng cách}.
+
+  \vfill
+  \begin{block}{Trực giác}
+    $\lambda = 500$ nghĩa là: ``một vụ rơi đáng giá 500 mét đường bay''.
+
+    \medskip
+    Nói cách khác, thuật toán sẵn sàng bay vòng thêm 5 mét để giảm rủi ro đi $0.01$.
+  \end{block}
+
+  \vfill
+  Đây là một tham số \emph{người dùng hiểu được và chỉnh được}, khác hẳn hằng số $C$ khó diễn giải của hàm mũ ở slide trước.
+
+  \medskip
+  {\footnotesize Luận văn không cố định giá trị số cho $\lambda$; nó chỉ nêu thứ tự ưu tiên khi thử nghiệm: \emph{an toàn} quan trọng nhất, rồi \emph{thời gian bay}, cuối cùng mới đến \emph{năng lượng}.}
+\end{frame}
+
+\begin{frame}{Nhưng đổi $R_P$ lấy $R_E$ có mất mát gì không?}
+  Hai đại lượng này \emph{không} bằng nhau. Cần chặn được sai khác.
+
+  \vfill
+  \textbf{Chặn trên} --- từ bất đẳng thức Boole (Union Bound):
+  \[
+    P\Big(\bigcup_i A_i\Big) \;\le\; \sum_i P(A_i)
+    \pt{3.15}
+  \]
+  \[
+    \boxed{\; R_P(P) \;\le\; R_E(P) \;}
+    \pt{3.16}
+  \]
+
+  \vfill
+  \begin{block}{Vì sao đây là tin \emph{rất} tốt}
+    \begin{itemize}
+      \item Cực tiểu hoá $R_E$ tức là cực tiểu hoá một \hl{chặn trên an toàn} của rủi ro thật. Sai lệch luôn nghiêng về phía \emph{thận trọng}.
+      \item Union Bound \hl{không cần giả định độc lập}. Trong khi công thức $R_P$ ở pt.~3.7 lại \emph{đã} ngầm giả định các cạnh độc lập --- điều gần như chắc chắn sai với drone, vì các ô cạnh nhau cùng chịu chung một sai số cảm biến.
+    \end{itemize}
+    Nghĩa là $R_E$ không chỉ dễ tính hơn, mà còn dựa trên giả định \emph{yếu hơn}.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Chặn dưới: sai khác không thể lớn}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      Xét đường $n$ cạnh, mỗi cạnh rủi ro $\varepsilon$, nên $R_E = n\varepsilon$:
+      \[ R_P(P_n) = 1-(1-\varepsilon)^n
+         = 1-\Big(1-\tfrac{R_E}{n}\Big)^{n} \pt{3.22,\,3.23} \]
+
+      Cho $n \to \infty$, dùng $\lim_{n\to\infty}(1-\tfrac1n)^n = e^{-1}$:
+      \[ \lim_{n\to\infty} R_P(P_n) = 1 - e^{-R_E} \pt{3.24,\,3.25} \]
+
+      Ghép với chặn trên:
+      \[ \boxed{\; 1 - e^{-R_E} \;\le\; R_P \;\le\; R_E \;} \pt{3.26} \]
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig3-6}
+      \hinh{3.6}
+
+      \medskip
+      {\footnotesize Hai chặn \emph{dính sát nhau} khi $R_E$ nhỏ, chỉ tách ra khi rủi ro đã lớn (tại $R_E=1$: $1.0$ so với $0.63$).}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Trong thực tế, sai khác gần như bằng không}
+  \begin{columns}[T]
+    \begin{column}{0.45\textwidth}
+      Nhiệm vụ bay hợp lý luôn có rủi ro thấp. Với giả thiết thiết kế
+      \[ R_E(P) < 0.1 \]
+      ta được
+      \[ \big|R_E(P) - R_P(P)\big| < 0.005 \]
+
+      \medskip
+      Thực nghiệm trên lưới $3\times3$ ngẫu nhiên: sai khác \emph{trung bình} giữa việc tối ưu $R_P$ trực tiếp và tối ưu $R_E$ nhỏ hơn $10^{-6}$.
+
+      \medskip
+      \hl{Xấp xỉ này gần như miễn phí.}
+    \end{column}
+    \begin{column}{0.55\textwidth}
+      \centering
+      \includegraphics[width=0.88\linewidth]{fig3-7}
+      \hinh{3.7}
+
+      {\footnotesize Trục tung thang log. Ở vùng làm việc ($R_E \approx 0.1$) sai khác cỡ $10^{-5}$.}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  \centering
+  \small Đây là lập luận trung tâm của luận văn: \emph{bỏ NP-hard, đổi lấy sai số cỡ $10^{-5}$.}
+\end{frame}
+
+% =====================================================================
+\section{Vùng chưa biết và độ mượt}
+% =====================================================================
+
+\begin{frame}{Rủi ro của việc thám hiểm}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      Drone bay vào vùng \emph{chưa quan sát}. Một cạnh có thể bị chặn mà chỉ khi đến nơi mới biết.
+
+      \medskip
+      Ở hình bên: cạnh nét đứt $v \to t$ chưa rõ thông hay tắc. Chiến lược $S_b$ ``thử đường xanh trước'' có chi phí kỳ vọng
+      \[ F(S_b) = p_b(c_2+c_3) + (1-p_b)(2c_2+c_1) \]
+      \pt{3.27}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \includegraphics[width=0.88\linewidth]{fig3-10}
+      \hinh{3.10}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  \begin{alertblock}{Đây là \emph{Canadian Traveller Problem} --- \#P-hard}
+    Nghiệm tối ưu là một \emph{chiến lược} (cây quyết định), không phải một đường đi: cần kế hoạch riêng cho mỗi tập con các cạnh bị chặn. Không khả thi.
+
+    \medskip
+    \textbf{Cách xử lý thực dụng:} không giải nó. Chỉ gán cho ô chưa quan sát một khoản \emph{phạt thám hiểm} nhỏ, coi như chi phí kỳ vọng của việc có thể phải lập kế hoạch lại.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Độ mượt phá vỡ Dijkstra}
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+      Chi phí rẽ tại một đỉnh phụ thuộc \emph{hướng bay tới} đỉnh đó, nên độ ngoằn ngoèo \hl{không cộng được}:
+      \[ S(P_{s,t}) = S(P_{s,w}) + S(P_{w,t}) + \operatorname{angle}(P_{s,w}, P_{w,t}) \]
+      \pt{3.28}
+
+      \medskip
+      Số hạng $\operatorname{angle}(\cdot,\cdot)$ --- góc phải quay để nối hai đoạn --- là thứ thừa ra.
+    \end{column}
+    \begin{column}{0.56\textwidth}
+      \centering
+      \includegraphics[width=0.82\linewidth]{fig3-12}
+      \hinh{3.12}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  \begin{alertblock}{Phản ví dụ trong hình}
+    Đường mượt nhất từ $s$ đến $t$ là đường \textcolor{red}{đỏ} (ba lần rẽ $45^\circ$ = $135^\circ$), và nó \emph{đi qua} $w$.
+
+    \medskip
+    Nhưng đoạn $s \to w$ của nó \hl{không phải} đường mượt nhất từ $s$ tới $w$ --- đường \textcolor{blue}{xanh} mới là. Tiền đề ``đường tối ưu chứa đường con tối ưu'' \emph{sụp đổ}, và Dijkstra mất cơ sở.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Lời giải: biến đổi đồ thị $G \to G'$}
+  \begin{columns}[T]
+    \begin{column}{0.42\textwidth}
+      Ta cần lấy lại tính cộng được:
+      \[ F(P) = F(P_{s,w}) + F(P_{w,t}) \pt{3.29} \]
+
+      \medskip
+      \textbf{Ý tưởng:} mỗi đỉnh của $G'$ là một cặp
+      \[ (\text{vị trí},\; \text{hướng}) \]
+
+      \medskip
+      Khi hướng đã nằm \emph{trong} đỉnh, chi phí rẽ trở thành thuộc tính của \emph{cạnh}, và $\operatorname{angle}(\cdot,\cdot) = 0$ với mọi đường trong $G'$.
+
+      \medskip
+      Tính cộng được quay lại $\Rightarrow$ \hl{dùng Dijkstra/A* bình thường}.
+    \end{column}
+    \begin{column}{0.58\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig3-13}
+      \hinh{3.13}
+
+      {\footnotesize Trọng số cạnh giờ là \emph{độ chênh hướng}. Đường đỏ và đường xanh kết thúc ở \emph{hai đỉnh khác nhau} của $G'$ --- nên chúng không còn cạnh tranh nhau nữa.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Cái giá của phép biến đổi}
+  Mỗi vị trí sinh ra nhiều đỉnh, một đỉnh cho mỗi hướng bay tới:
+  \begin{itemize}
+    \item \textbf{8 hướng ngang} (4 thẳng + 4 chéo trong mặt phẳng XY)
+    \item \textbf{2 hướng dọc} (lên, xuống)
+    \item Bay chéo \emph{chỉ} cho phép trong mặt phẳng XY --- chéo theo phương đứng bị cấm.
+  \end{itemize}
+
+  \[ |V'| = 10\,|V| \]
+
+  \vfill
+  \begin{block}{Chi phí thực tế}
+    Dijkstra có độ phức tạp $\Theta(n \log n)$, nên gấp 10 lần số đỉnh khiến thời gian chạy \hl{tăng hơn 10 lần} (siêu tuyến tính).
+
+    \medskip
+    Để dễ hình dung: một khối lập phương $10\,\text{m}$ với ô $1\,\text{m}$ cho $1000$ vị trí, thành $10\,000$ đỉnh.
+
+    \medskip
+    Đây là lý do pipeline ở phần sau sẽ \emph{chỉ trả giá này khi thật sự đáng}.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Hai hướng cải tiến đã bị bác bỏ}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \textbf{Tìm kiếm động (D*, D* Lite)}
+
+      Tái sử dụng cây tìm kiếm cũ khi bản đồ đổi. Nghe rất hợp với drone --- nhưng:
+      \begin{itemize}\small
+        \item Mỗi lần chỉnh tham số hàm chi phí, toàn bộ cây cũ thành vô dụng.
+        \item Đồ thị 10 hướng khiến mỗi cập nhật cảm biến tốn 10 lần công sức cập nhật.
+      \end{itemize}
+      $\Rightarrow$ Chọn lập kế hoạch \emph{lại từ đầu} mỗi chu kỳ, dựa vào heuristic đủ mạnh để kịp thời gian.
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \textbf{Tìm kiếm hai chiều}
+      \centering
+      \includegraphics[width=0.95\linewidth]{fig3-15}
+      \hinh{3.15}
+
+      {\footnotesize\raggedright Về lý thuyết giảm bán kính đi một nửa, kỳ vọng nhanh tới 8 lần trong không gian 4 chiều. Chương 6 sẽ cho thấy vì sao thực tế lại ngược lại.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Mô hình hoá cho drone thật}
+% =====================================================================
+
+\begin{frame}{Kiến trúc hệ thống}
+  \centering
+  \includegraphics[width=0.82\linewidth]{fig4-3}
+  \hinh{4.3}
+
+  \vfill
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}\small
+      \begin{itemize}
+        \item \texttt{gazebo} --- mô phỏng vật lý và camera chiều sâu.
+        \item \texttt{octomap\_server} --- tích luỹ đám mây điểm thành bản đồ chiếm dụng xác suất.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}\small
+      \begin{itemize}
+        \item \texttt{global\_planner\_node} --- chạy thuật toán tìm đường.
+        \item \texttt{path\_handler\_node} --- phát từng waypoint xuống \texttt{mavros} $\to$ PX4.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{OctoMap: bản đồ chiếm dụng xác suất}
+  \begin{columns}[T]
+    \begin{column}{0.42\textwidth}
+      \centering
+      \includegraphics[width=0.8\linewidth]{fig4-2}
+      \hinh{4.2}
+    \end{column}
+    \begin{column}{0.58\textwidth}
+      Không gian được chia thành voxel bằng cấu trúc \emph{octree} --- vùng đồng nhất được gộp lại nên bộ nhớ không nổ theo $O(n^3)$.
+
+      \medskip
+      Mỗi voxel giữ một xác suất bị chiếm, cập nhật theo Bayes. Dùng \emph{log-odds} để phép nhân Bayes thành phép cộng:
+      \[ L(p_{1:t}) = L(p_{1:t-1}) + L(p_t) \pt{4.1} \]
+      \[ L(p) = \log\frac{p}{1-p} \pt{4.2} \]
+
+      \medskip
+      {\footnotesize Cùng một mẹo ``tích $\to$ tổng'' đã gặp ở đường an toàn nhất.}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  \centering
+  Planner phủ lên OctoMap một lưới ô đều, mỗi ô là một vị trí trong đồ thị.
+\end{frame}
+
+\begin{frame}{Hàm chi phí (1/3) --- Khoảng cách}
+  Bay lên, bay xuống và bay ngang \emph{không} tốn như nhau:
+  \[
+    F_d(P) = c_h L_h(P) + c_u L_u(P) + c_d L_d(P)
+    \pt{5.1}
+  \]
+  với $L_h, L_u, L_d$ là tổng quãng đường ngang / lên / xuống.
+
+  \vfill
+  Mỗi hệ số gộp cả thời gian lẫn năng lượng:
+  \[
+    c_h = c_t\, t_h + c_e\, e_h
+    \pt{5.2}
+  \]
+  trong đó $c_t$, $c_e$ là đơn giá của thời gian và của năng lượng.
+
+  \vfill
+  \begin{block}{Điểm mấu chốt}
+    $c_u > c_d$ --- \hl{bay lên luôn tốn năng lượng hơn bay xuống}.
+
+    \medskip
+    Hệ quả hành vi: drone không leo cao vô cớ, nhưng một khi đã lên cao thì tận dụng độ cao đó, và ``thả trôi'' xuống khi về gần đích.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Hàm chi phí (2/3) --- Độ mượt}
+  Cộng chi phí cho mỗi lần đổi hướng giữa hai cạnh liên tiếp:
+  \[
+    F_S(P) = \sum_{i=1}^{n-1} f_s\big(\operatorname{angle}(e_i, e_{i+1})\big)
+    \pt{5.3}
+  \]
+  \[
+    f_s(\theta) = c_t\, t_s(\theta) + c_e\, e_s(\theta)
+    \pt{5.4}
+  \]
+
+  \vfill
+  \begin{block}{$f_s$ tăng theo \emph{bình phương} góc quay}
+    Một cú rẽ $90^\circ$ đắt gấp \hl{4 lần} một cú rẽ $45^\circ$, nên thuật toán tự động tách rẽ gắt thành \emph{hai cú rẽ thoải} --- quỹ đạo bay được, và vật cản không văng ra khỏi tầm nhìn camera giữa lúc rẽ.
+  \end{block}
+
+  \begin{block}{Một tác dụng phụ quan trọng}
+    Trong vùng trống, nếu chi phí chỉ gồm khoảng cách và rủi ro thì \emph{mọi} đường đơn điệu từ $s$ tới $t$ đều có chi phí bằng nhau --- A* phải nở rộng cả hình chữ nhật giữa hai điểm (hiện tượng \emph{plateau}). Chi phí quay phá thế hoà đó: \hl{đường thẳng trở thành nghiệm tối ưu duy nhất}.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Hàm chi phí (3/3) --- Rủi ro}
+  Rủi ro của một ô được ghép từ ba nguồn:
+
+  \vfill
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{1. Xác suất chiếm dụng đo được}\\
+      {\small Tra OctoMap tại ô đó, kết hợp Bayes với \emph{prior theo độ cao} $p_{prior}(v_z)$.}
+
+      \medskip
+      \textbf{2. Rủi ro lan từ hàng xóm}\\
+      {\small Cộng thêm tổng xác suất chiếm dụng của các ô kề, nhân hằng số $p_n$ --- xác suất drone thực tế lệch sang ô bên cạnh. Cảm biến và điều khiển đều không hoàn hảo: \emph{đứng cạnh} vật cản cũng đã nguy hiểm.}
+
+      \medskip
+      \textbf{3. Phạt vùng chưa quan sát}\\
+      {\small Ô chưa có phép đo nào nhận một rủi ro nhỏ --- chính là cách xử lý thực dụng cho Canadian Traveller Problem.}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig5-1}
+      \hinh{5.1}
+
+      {\footnotesize\raggedright \textbf{Prior theo độ cao:} càng lên cao càng ít vật cản. Trong ví dụ này 50\% không gian dưới 10\,m bị chiếm, 20\% ở khoảng 10--20\,m, và 0\% trên 20\,m.
+
+      \medskip
+      Nhờ prior này, drone \emph{chủ động} chọn bay cao khi phải đi xa --- dù chưa hề quan sát thấy gì ở trên đó.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% =====================================================================
+\section{Heuristic và pipeline tìm kiếm}
+% =====================================================================
+
+\begin{frame}{Heuristic (1/3) --- Khoảng cách}
+  Cần một \emph{cận dưới} chặt cho quãng đường còn lại. Vì cho phép đi chéo trong mặt phẳng XY, khoảng cách Manhattan quá lỏng còn Euclid thì tốn căn bậc hai. Dùng \emph{khoảng cách octile}:
+  \[
+    h_d(u) = |u_x - t_x| + |u_y - t_y| + |u_z - t_z|
+             - (2-\sqrt{2}\,)\min\big(|u_x-t_x|,\, |u_y-t_y|\big)
+    \pt{5.5}
+  \]
+
+  \vfill
+  \begin{itemize}
+    \item Ba số hạng đầu là khoảng cách Manhattan.
+    \item Số hạng cuối trừ đi đúng phần tiết kiệm được nhờ các bước đi chéo.
+    \item Chỉ trừ theo $x$ và $y$, vì \emph{đi chéo chỉ hợp lệ theo phương ngang}.
+  \end{itemize}
+
+  \vfill
+  \centering
+  Đây là thành phần heuristic \hl{admissible} duy nhất --- và cũng là thành phần duy nhất sẽ được phóng đại.
+\end{frame}
+
+\begin{frame}{Heuristic (2/3) --- Độ mượt}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      Vì chi phí quay tăng theo bình phương, cách rẻ nhất để đổi hướng luôn là dùng các cú rẽ $45^\circ$.
+
+      \medskip
+      Từ hình bên: đứng ở $u$ hướng sang phải, \emph{một} cú rẽ $45^\circ$ không đủ để nhắm tới $t$ --- cần ít nhất \emph{hai}. Vậy:
+      \[ F_S(P) \ge 2 f_s(45^\circ) \pt{5.6} \]
+
+      \medskip
+      Thêm nữa: nếu chưa ở đúng độ cao đích và cũng không nằm thẳng trên/dưới nó, thì còn phải tốn ít nhất \emph{một lần chuyển} giữa bay ngang và bay dọc.
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      \centering
+      \includegraphics[width=0.9\linewidth]{fig5-2}
+      \hinh{5.2}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Heuristic (3/3) --- Rủi ro, và một sự thoả hiệp có chủ đích}
+  Giả định phần đường còn lại đi thẳng qua vùng chưa quan sát:
+  \[
+    h_r(u) = p_{prior}(u_z)\, h_d(u)
+    \pt{5.7}
+  \]
+
+  Tinh chỉnh --- ``trả trước'' rủi ro của chính đích đến:
+  \[
+    h_r(u) = p_{prior}(u_z)\big(h_d(u) - 1\big) + \operatorname{risk}(t)
+    \pt{5.8}
+  \]
+
+  \vfill
+  \begin{alertblock}{Heuristic này \hl{không admissible} --- và đó là cố ý}
+    Không tồn tại cận dưới \emph{hữu ích} cho rủi ro: đường qua vùng hoàn toàn trống có rủi ro $\approx 0$, nên cận dưới đúng đắn duy nhất là $0$ --- vô dụng.
+
+    \medskip
+    \textbf{Vì sao mẹo cộng $\operatorname{risk}(t)$ quan trọng:} đích thường nằm sát vật cản nên có rủi ro cao. Không tính trước khoản này thì A* luôn thấy việc \emph{tiến vào} đích là đắt, nên trì hoãn và nở rộng vô ích ra xung quanh.
+  \end{alertblock}
+\end{frame}
+
+\begin{frame}{Phóng đại có chọn lọc}
+  \[
+    h_\alpha(u) = \alpha\, h_d(u) + h_s(u)
+    \pt{5.9}
+  \]
+
+  \vfill
+  \begin{block}{Chỉ nhân $\alpha$ vào thành phần \emph{khoảng cách}}
+    \begin{itemize}
+      \item $h_d$ là thành phần admissible duy nhất --- nó là thứ duy nhất có ``chỗ trống'' để phóng đại một cách có kiểm soát.
+      \item $h_s$ (độ mượt) và $h_r$ (rủi ro) giữ nguyên: $h_r$ vốn đã không admissible, phóng đại thêm sẽ làm hành vi mất kiểm soát.
+    \end{itemize}
+  \end{block}
+
+  \vfill
+  Kết quả: nghiệm $\alpha$-admissible, chi phí $\le \alpha \times$ tối ưu, với $\alpha$ là một núm vặn duy nhất và dễ hiểu.
+\end{frame}
+
+\begin{frame}[fragile]{Pipeline: tìm kiếm \emph{anytime} --- Thuật toán 3}
+\begin{semiverbatim}\small
+ 1: \(\alpha\) \(\leftarrow\) \(\alpha\)\textsubscript{max}
+ 2: foundPath \(\leftarrow\) False
+ 3: \textbf{while} \(\alpha\) > \(\alpha\)\textsubscript{min} \textbf{and} numIterations < maxIterations \textbf{do}
+ 4:     \textbf{if} \(\alpha\) > 2 \textbf{then}
+ 5:         foundPath \(\leftarrow\) search3D()      \textcolor{gray}{// khoảng cách + rủi ro}
+ 6:     \textbf{else}
+ 7:         foundPath \(\leftarrow\) search4D()      \textcolor{gray}{// thêm hướng bay: đồ thị G'}
+ 8:     \textbf{end if}
+ 9:     \(\alpha\) \(\leftarrow\) \(\alpha\) / 2
+10: \textbf{end while}
+11: \textbf{if not} foundPath \textbf{then}
+12:     search2d()                    \textcolor{gray}{// dự phòng: bay ở trần cao}
+13: \textbf{end if}
+\end{semiverbatim}
+\end{frame}
+
+\begin{frame}{Vì sao pipeline được thiết kế như vậy}
+  \begin{block}{1. Bắt đầu tham lam, rồi tinh chỉnh dần (\emph{anytime})}
+    Vòng đầu với $\alpha$ lớn gần như chắc chắn tìm được \emph{một} đường rất nhanh --- drone \hl{luôn có gì đó để bay}. Còn thời gian thì hạ $\alpha$ và tìm lại đường tốt hơn. Hết ngân sách lúc nào, lấy đường tốt nhất lúc đó.
+  \end{block}
+
+  \begin{block}{2. Đổi \texttt{search3D} $\to$ \texttt{search4D} tại $\alpha = 2$}
+    Khi $\alpha$ còn lớn, heuristic khoảng cách bị phóng đại \emph{đè bẹp} số hạng độ mượt --- chi phí quay gần như không ảnh hưởng tới lựa chọn nữa.
+
+    \medskip
+    Vậy thì trả giá gấp 10 lần cho đồ thị $G'$ lúc này là lãng phí. Chỉ khi $\alpha$ đã nhỏ, độ mượt mới thật sự có tiếng nói, và khi đó mới đáng dùng \texttt{search4D}.
+  \end{block}
+
+  \begin{block}{3. Phương án dự phòng \texttt{search2d}}
+    Nếu cạn ngân sách mà chưa có đường: bay thẳng lên trần, tìm đường 2D ở độ cao lớn (nơi theo prior gần như không có vật cản), rồi hạ xuống đích.
+  \end{block}
+\end{frame}
+
+% =====================================================================
+\section{Kết quả thực nghiệm}
+% =====================================================================
+
+\begin{frame}{Thiết lập thí nghiệm}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{itemize}
+        \item world  $80\,\text{m} \times 80\,\text{m}$, ba toà nhà văn phòng và các nhà nhỏ.
+        \item Hai toà đặt \emph{sát nhau} có chủ đích, ép thuật toán phải chọn: ngắn mà nguy hiểm, hay dài mà an toàn.
+        \item \textbf{25 điểm đích ngẫu nhiên}, nối tiếp thành một hành trình.
+        \item Tiêu chí \emph{rơi}: cảm biến đọc $< 10\,\text{cm}$ tới vật cản $\Rightarrow$ huỷ nhiệm vụ.
+        \item 2D bay ở độ cao cố định $2\,\text{m}$; 3D xét độ cao dưới $10\,\text{m}$.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=0.58\linewidth]{fig6-1a}\\
+      {\scriptsize (a) world  mô phỏng}
+
+      \smallskip
+      \includegraphics[width=0.58\linewidth]{fig6-1b}\\
+      {\scriptsize (b) OctoMap dựng được sau khi bay}
+      \hinh{6.1}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{So sánh năm chiến lược --- cộng dồn từng tính năng}
+  \centering
+  \begin{columns}[T]
+    \begin{column}{0.44\textwidth}
+      \centering
+      \includegraphics[width=0.68\linewidth]{fig6-2a}\\{\scriptsize (a) Thời gian bay}\\[0.5em]
+      \includegraphics[width=0.68\linewidth]{fig6-2c}\\{\scriptsize (c) Tỉ lệ thất bại}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \centering
+      \includegraphics[width=0.68\linewidth]{fig6-2b}\\{\scriptsize (b) Năng lượng}\\[0.5em]
+      \includegraphics[width=0.68\linewidth]{fig6-2d}\\{\scriptsize (d) Tổng chi phí}
+    \end{column}
+  \end{columns}
+  \hinh{6.2}
+\end{frame}
+
+\begin{frame}{Đọc kết quả}
+  \centering
+  \small
+  \begin{tabular}{lccccc}
+    \toprule
+    & \textbf{2D} & \textbf{3D} & \textbf{Risk} & \textbf{Prior} & \textbf{Smooth} \\
+    \midrule
+    Thời gian bay [s]   & 79  & 32  & 36  & 34  & 31  \\
+    Năng lượng          & 262 & 128 & 115 & 118 & 126 \\
+    Tỉ lệ thất bại      & 0.185 & 0.18 & 0.043 & \hl{0} & \hl{0} \\
+    Tổng chi phí        & 855 & 460 & 350 & 275 & 265 \\
+    \bottomrule
+  \end{tabular}
+
+  \vfill
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}\small
+      \begin{itemize}
+        \item \textbf{2D $\to$ 3D:} cải thiện ở \emph{mọi} mặt --- kể cả số đỉnh phải nở rộng. Ở độ cao $2\,\text{m}$ có quá nhiều vật cản, khiến việc tìm kiếm \emph{khó hơn} chứ không dễ hơn.
+        \item \textbf{3D một mình không đủ:} tỉ lệ rơi gần như không giảm so với 2D.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.5\textwidth}\small
+      \begin{itemize}
+        \item \textbf{+ Risk:} tỉ lệ rơi còn \hl{khoảng 1/4}. Thời gian bay tăng nhẹ --- đúng như dự đoán, vì đường không còn là ngắn nhất.
+        \item \textbf{+ Prior:} rơi về \hl{0}, đồng thời \emph{giảm} cả thời gian bay.
+        \item \textbf{+ Smooth:} giảm thời gian và tổng chi phí, nhưng \emph{tăng đáng kể số vòng lặp}.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  {\scriptsize\color{gray} Luận văn không in bảng số; các giá trị trên được \emph{đọc xấp xỉ} từ biểu đồ cột ở hình 6.2. Trục năng lượng và chi phí không ghi đơn vị.}
+\end{frame}
+
+\begin{frame}{Drone tự chọn độ cao bay như thế nào}
+  \begin{columns}[T]
+    \begin{column}{0.55\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig6-3}
+      \hinh{6.3}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      Không ai lập trình luật ``đi xa thì bay cao''. Hành vi bậc thang này \hl{nảy sinh} từ sự cân bằng giữa hai chi phí:
+
+      \medskip
+      \begin{itemize}
+        \item Prior độ cao làm việc bay cao \emph{an toàn hơn}.
+        \item Nhưng $c_u > c_d$ khiến việc leo lên \emph{tốn kém}.
+      \end{itemize}
+
+      \medskip
+      Đi $5\,\text{m}$ thì không bõ leo cao. Đi $135\,\text{m}$ thì bay ở $10\,\text{m}$ là xứng đáng.
+
+      \medskip
+      {\footnotesize Đây chính là điều một phi công giàu kinh nghiệm sẽ làm --- nhưng ở đây nó là \emph{hệ quả} của hàm chi phí, không phải luật viết tay.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Phóng đại heuristic: cái giá thật sự là bao nhiêu?}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=0.70\linewidth]{fig6-8a}\\
+      {\scriptsize (a) Chi phí tương đối theo $\alpha$}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=0.70\linewidth]{fig6-8b}\\
+      {\scriptsize (b) Số vòng lặp tương đối theo $\alpha$}
+    \end{column}
+  \end{columns}
+  \hinh{6.8}
+
+  \begin{block}{Đánh đổi cực kỳ có lợi}
+    \begin{itemize}
+      \item Chi phí tăng rất chậm: $\alpha=1.4$ đắt hơn $\approx 2\%$; $\alpha=2.2$ vẫn dưới $5\%$.
+      \item Số vòng lặp \emph{lao dốc}: $\alpha=1.6$ còn $\approx 15\%$; $\alpha=1.9$ còn $\approx 7\%$.
+      \item Tức là $\alpha \approx 1.6$ mua được \hl{nhanh gấp $\sim$7 lần với giá $2$--$4\%$ chất lượng}.
+      \item Chặn lý thuyết rất bi quan: $\alpha=2$ cho phép xấu gấp đôi, thực đo chỉ tệ hơn $4.5\%$.
+    \end{itemize}
+  \end{block}
+\end{frame}
+
+\begin{frame}{Điểm nhấn: heuristic rủi ro cho không thứ phải mua bằng $\alpha$}
+  \begin{columns}[T]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \includegraphics[width=\linewidth]{fig6-9}
+      \hinh{6.9}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      Gộp hai đồ thị của hình 6.8 thành một đường Pareto: trục hoành là số vòng lặp, trục tung là chi phí.
+
+      \medskip
+      \textcolor{blue}{\textbf{Điểm xanh}} --- quét $\alpha$ từ 1.0 tới 3.0.
+
+      \medskip
+      \textcolor{red}{\textbf{Điểm đỏ}} --- heuristic rủi ro, \emph{hoàn toàn không phóng đại} ($\alpha = 1$).
+
+      \vfill
+      \begin{alertblock}{Kết luận của chương 6}
+        Điểm đỏ nằm gần như đúng ở \hl{``khuỷu tay''} của đường cong xanh: heuristic rủi ro đạt \emph{cùng} mức đánh đổi tốt nhất mà phóng đại mang lại --- nhưng \hl{không cần chỉnh $\alpha$}.
+      \end{alertblock}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Tìm kiếm hai chiều: một thất bại được ghi nhận trung thực}
+  \textbf{Kỳ vọng ban đầu:} chia đôi bán kính tìm kiếm; vì số đỉnh nở rộng tăng theo bậc ba trong không gian 4 chiều, hy vọng nhanh tới \emph{8 lần}.
+
+  \vfill
+  \textbf{Thực tế:} một trường hợp xấu xuất hiện \emph{rất thường xuyên}, khiến tìm kiếm hai chiều \hl{chậm gấp $\approx 2$ lần}.
+
+  \vfill
+  \begin{block}{Nguyên nhân}
+    Khi có một bức tường nằm giữa $s$ và $t$, heuristic bị phóng đại đẩy \emph{cả hai} hướng tìm kiếm dồn vào \emph{hai mặt đối diện của cùng bức tường đó}.
+
+    \medskip
+    Hướng từ $s$ nở rộng hết mặt trước tường; hướng từ $t$ nở rộng hết mặt sau. Không bên nào tiến được, và công sức bị \emph{nhân đôi} thay vì chia đôi.
+
+    \medskip
+    $\Rightarrow$ Việc phát triển hướng này đã bị \emph{dừng lại}.
+  \end{block}
+
+  \vfill
+  \centering\small
+  Một bài học chung: heuristic mạnh và tìm kiếm hai chiều \emph{tương tác xấu} với nhau.
+\end{frame}
+
+% =====================================================================
+\section{Tổng kết}
+% =====================================================================
+
+\begin{frame}{Mạch lập luận của toàn bộ luận văn}
+  \begin{block}{1. Rủi ro --- vấn đề chính}
+    $F = L + \lambda R_P$ là NP-hard
+    $\;\longrightarrow\;$ thay \emph{xác suất} bằng \emph{kỳ vọng} $R_E = \sum r(e)$
+    $\;\longrightarrow\;$ chi phí cộng được theo cạnh
+    $\;\longrightarrow\;$ \hl{Dijkstra/A* chạy được ngay}.
+
+    \smallskip
+    Hợp lệ nhờ Union Bound: $1-e^{-R_E} \le R_P \le R_E$, và sai số thực tế cỡ $10^{-5}$. Thêm nữa, chặn này \emph{không cần} giả định các cạnh độc lập.
+  \end{block}
+
+  \begin{block}{2. Độ mượt --- vấn đề về cấu trúc}
+    Chi phí quay không cộng được, phá vỡ tiền đề của Dijkstra
+    $\;\longrightarrow\;$ biến đổi đồ thị: mỗi đỉnh là \emph{(vị trí, hướng)}
+    $\;\longrightarrow\;$ cộng được trở lại, với cái giá $|V'| = 10|V|$.
+  \end{block}
+
+  \begin{block}{3. Tốc độ --- vấn đề thực thi}
+    Heuristic bốn thành phần, trong đó phần rủi ro \emph{cố ý không admissible}; phóng đại chỉ áp lên thành phần khoảng cách; pipeline anytime giảm dần $\alpha$, có phương án dự phòng 2D.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Nhận xét: những điểm mạnh}
+  \begin{itemize}
+    \item Chọn kỳ vọng thay xác suất là quyết định ``mua một tặng ba'': chi phí cộng được theo cạnh, có chặn trên an toàn, \emph{và} $\lambda$ mang nghĩa vật lý trực quan.
+
+    \medskip
+    \item Chặn dựa trên Union Bound nên \emph{không cần} giả định các cạnh độc lập --- một giả định gần như chắc chắn sai với drone, vì các ô kề nhau cùng chịu chung sai số cảm biến.
+
+    \medskip
+    \item Các hành vi mong muốn --- bay cao khi đi xa, tách rẽ gắt thành hai rẽ thoải --- \emph{nảy sinh} từ hàm chi phí, không phải luật viết tay.
+
+    \medskip
+    \item Mọi đánh đổi đều được \emph{đo đạc} ở chương 6 chứ không khẳng định suông, kể cả khi kết quả là một thất bại (tìm kiếm hai chiều).
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Nhận xét: những hạn chế}
+  \begin{itemize}
+    \item Toàn bộ lập luận dựa trên giả thiết $R_E(P) < 0.1$. Nếu nhiệm vụ thật sự nguy hiểm, xấp xỉ xấu đi nhanh --- xem hai chặn tách nhau ở hình 3.6.
+
+    \medskip
+    \item Mất bảo đảm tối ưu do heuristic rủi ro không admissible. Đây là lựa chọn có ý thức, nhưng vẫn là mất.
+
+    \medskip
+    \item Canadian Traveller Problem chỉ được \emph{xấp xỉ} bằng một khoản phạt hằng số, không được giải.
+
+    \medskip
+    \item Tìm kiếm động (D*) bị bác dựa trên lập luận, chưa qua đo đạc thực nghiệm --- khác với các phần còn lại của luận văn.
+  \end{itemize}
+\end{frame}
+
+\begin{frame}[plain]
+  \centering
+  \vfill
+  {\Large Cảm ơn đã theo dõi}
+
+  \vfill
+  {\small
+   \emph{Risk-based Pathfinding for Drones}\\
+   Vilhjalmur Vilhjalmsson --- Master Thesis\\
+   Advisors: Prof.\ Dr.\ Marc Pollefeys, Lorenz Meier\\
+   Department of Computer Science, ETH Zürich, 05/2016}
+
+  \vfill
+  {\scriptsize\color{gray} Toàn bộ hình trong bộ slide này được trích từ bản PDF gốc của luận văn.}
+  \vfill
+\end{frame}
+
+% =====================================================================
+\appendix
+% =====================================================================
+
+\begin{frame}{Phụ lục --- Vì sao chia nhỏ cạnh lại làm $R_P$ giảm}
+  Xét đường hai cạnh:
+  \[ R_E(P_2) = r(e_1) + r(e_2) \pt{3.18} \]
+  \[ R_P(P_2) = 1-\big(1-r(e_1)\big)\big(1-r(e_2)\big) = r(e_1)+r(e_2)-r(e_1)r(e_2) \pt{3.19} \]
+
+  Vậy $R_E(P_2) > R_P(P_2)$ --- chênh đúng bằng số hạng tích $r(e_1)r(e_2)$.
+
+  \vfill
+  Tổng quát hơn, nếu \emph{gộp} $e_1, e_2$ thành một cạnh với $r(e_{1,2}) = r(e_1)+r(e_2)$:
+  \[ R_P(P_n') > R_P(P_n) \pt{3.20,\,3.21} \]
+
+  \vfill
+  \begin{block}{Hệ quả cần lưu ý}
+    $R_E$ \hl{bất biến} với việc chia nhỏ hay gộp cạnh, còn $R_P$ thì \emph{không}: chia một cạnh thành nhiều cạnh nhỏ làm $R_P$ giảm.
+
+    \medskip
+    Đây là một lý do nữa để chuộng $R_E$: nó không phụ thuộc vào việc ta rời rạc hoá không gian mịn hay thô. Với $R_P$, đổi kích thước ô lưới sẽ \emph{âm thầm} đổi luôn ý nghĩa của rủi ro.
+  \end{block}
+\end{frame}
+
+\begin{frame}{Phụ lục --- Quỹ đạo của từng chiến lược}
+  \centering
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=0.86\linewidth]{fig6-5a}\\{\scriptsize (a) Risk}\\[0.4em]
+      \includegraphics[width=0.86\linewidth]{fig6-5c}\\{\scriptsize (c) Smooth}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      \includegraphics[width=0.86\linewidth]{fig6-5b}\\{\scriptsize (b) Prior}\\[0.4em]
+      \includegraphics[width=0.86\linewidth]{fig6-5d}\\{\scriptsize (d) Phi công người}
+    \end{column}
+  \end{columns}
+  \hinh{6.5}
+\end{frame}
+
+\begin{frame}{Phụ lục --- Đọc các quỹ đạo đó}
+  Tính \emph{dễ đoán} của quỹ đạo tuy không nằm trong hàm chi phí nhưng vẫn đáng quan tâm: đường đi trực giác thì ít sinh ra tình huống khó cho bộ điều khiển.
+
+  \vfill
+  \begin{block}{Vì sao \textbf{Risk} bay hình răng cưa}
+    Nó vượt qua nhà thứ nhất, rồi \emph{hạ xuống}, để lại phải leo lên ở nhà thứ hai.
+
+    \medskip
+    Nguyên nhân: camera stereo không thấy vùng \emph{ngay phía sau} drone, nên vùng đó vẫn mang rủi ro ``chưa quan sát'' --- và bay thấp trông có vẻ rẻ hơn.
+  \end{block}
+
+  \begin{block}{Vì sao \textbf{Prior} khắc phục được}
+    Prior độ cao \emph{biết} rằng trên cao ít vật cản, nên drone giữ nguyên độ cao thay vì lên xuống liên tục --- gần với cách một phi công người bay hơn.
+  \end{block}
+\end{frame}
+
+\end{document}
